@@ -1,0 +1,161 @@
+---
+title: "Transit Equity and Bus Shelter Placement in Chapel Hill"
+author: "Kasra Zamani"
+format: html
+editor: visual
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r}
+library(tidyverse)
+library(sf)
+library(ggspatial)
+library(tidycensus)
+```
+
+```{r}
+# Read Chapel Hill Transit bus stop data
+bus_stops = read_sf(file.path("data", "Chapel_Hill_Transit_Bus_Stops.geojson")) |>
+  mutate(
+    has_shelter = HASSHELTER
+  )
+
+# Count sheltered and unsheltered stops
+table(bus_stops$has_shelter)
+```
+
+```{r}
+# Get ACS vehicle ownership data for Orange County Census tracts
+vehicle = get_acs(
+  geography = "tract",
+  variables = c(
+    total_households = "B08201_001",
+    no_vehicle = "B08201_002"
+  ),
+  state = "NC",
+  county = "Orange",
+  year = 2023,
+  survey = "acs5",
+  output = "wide",
+  geometry = T
+) |>
+  mutate(
+    pct_no_vehicle = no_vehicleE / total_householdsE * 100
+  )
+```
+
+```{r}
+# Project both spatial datasets to NC State Plane
+bus_stops = st_transform(bus_stops, 32119)
+vehicle = st_transform(vehicle, 32119)
+```
+
+```{r}
+# Join each bus stop to the Census tract that contains it
+stops_joined = st_join(
+  bus_stops,
+  vehicle,
+  join = st_within
+)
+
+# Keep only stops that successfully joined to Census vehicle ownership data
+stops_analysis = stops_joined |>
+  filter(!is.na(pct_no_vehicle))
+```
+
+```{r}
+# Summary of the final analysis dataset
+stops_analysis |>
+  st_drop_geometry() |>
+  summarize(
+    total_stops = n(),
+    sheltered_stops = sum(has_shelter == 1),
+    unsheltered_stops = sum(has_shelter == 0),
+    percent_sheltered = mean(has_shelter) * 100,
+    avg_pct_no_vehicle = mean(pct_no_vehicle)
+  )
+```
+
+```{r}
+# Compare average zero-vehicle household share by shelter status
+stops_analysis |>
+  st_drop_geometry() |>
+  group_by(has_shelter) |>
+  summarize(
+    stops = n(),
+    avg_pct_no_vehicle = mean(pct_no_vehicle)
+  )
+```
+
+```{r}
+# Create groups based on the share of households without vehicles
+stops_analysis = stops_analysis |>
+  mutate(
+    vehicle_group = case_when(
+      pct_no_vehicle < 5 ~ "Low no-vehicle share",
+      pct_no_vehicle < 10 ~ "Medium no-vehicle share",
+      pct_no_vehicle >= 10 ~ "High no-vehicle share"
+    )
+  )
+
+# Shelter rate by vehicle ownership group
+shelter_by_vehicle = stops_analysis |>
+  st_drop_geometry() |>
+  group_by(vehicle_group) |>
+  summarize(
+    stops = n(),
+    avg_pct_no_vehicle = mean(pct_no_vehicle),
+    shelter_rate = mean(has_shelter) * 100
+  )
+
+shelter_by_vehicle
+```
+
+```{r}
+# Make a bar chart comparing shelter rates across low, medium, and high no-vehicle areas
+ggplot(shelter_by_vehicle, aes(x = vehicle_group, y = shelter_rate)) +
+  geom_col() +
+  labs(
+    title = "Bus Shelter Rate by Neighborhood Vehicle Ownership",
+    x = "Census tract vehicle ownership group",
+    y = "Percent of stops with shelters"
+  )
+```
+
+```{r}
+# Simple linear regression
+shelter_model = lm(
+  has_shelter ~ pct_no_vehicle,
+  data = stops_analysis |>
+    st_drop_geometry()
+)
+
+summary(shelter_model)
+```
+
+```{r}
+# Map Census tracts by zero-vehicle household share and overlay bus stops by shelter status
+ggplot() +
+  layer_spatial(data = vehicle, aes(fill = pct_no_vehicle)) +
+  layer_spatial(
+    data = stops_analysis,
+    aes(color = factor(has_shelter)),
+    size = 1.5,
+    shape = 16
+  ) +
+  scale_color_manual(
+    name = "Shelter status",
+    values = c("0" = "red", "1" = "blue"),
+    labels = c("No shelter", "Shelter")
+  ) +
+  labs(
+    title = "Bus Shelters and No-Vehicle Households",
+    fill = "Percent no vehicle"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text = element_blank(),
+    panel.grid = element_blank()
+  )
+```
